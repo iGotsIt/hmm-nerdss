@@ -887,6 +887,7 @@ def expectation_maximization_multi_trace_hb(
     max_iter: int = 1000,
     criterion: float = 1e-3,
     apply_v_corrections: bool = True,
+    return_per_trace_cov: bool = False,
 ):
     """Variational-EM hierarchical (empirical-Bayes) multi-trace HMM.
 
@@ -971,6 +972,11 @@ def expectation_maximization_multi_trace_hb(
     free_energy = []
     transition_history = []
     isConverged = False
+
+    # per-trace pieces of cov_acc / cov_den, overwritten every iteration so the
+    # final values come from the last E-step (for the shared-vs-per-trace check)
+    C_per = np.zeros((N, 3, 3, Nstate))
+    N_per = np.zeros((N, Nstate))
 
     print("Fitting hierarchical HMM with variational EM...")
 
@@ -1119,10 +1125,14 @@ def expectation_maximization_multi_trace_hb(
             u_new = _theta_to_states(stateindex, thetas[n], Lg, Lb, Lr)
             for i in range(Nstate):
                 diff = trace - u_new[:, i : i + 1]  # (3, T)
-                cov_acc[:, :, i] += (gamma[i, :] * diff) @ diff.T
+                C_ni = (gamma[i, :] * diff) @ diff.T
                 if apply_v_corrections:
-                    cov_acc[:, :, i] += gammaSumT[i] * (M_all[i] @ V[n] @ M_all[i].T)
+                    C_ni += gammaSumT[i] * (M_all[i] @ V[n] @ M_all[i].T)
+                cov_acc[:, :, i] += C_ni
+                C_per[n, :, :, i] = C_ni
+
             cov_den += gammaSumT
+            N_per[n] = gammaSumT
 
         # Free energy at a consistent point in the cycle: log Ztilde comes from
         # the forward pass just run, and the KL uses the same q(theta) and
@@ -1185,6 +1195,8 @@ def expectation_maximization_multi_trace_hb(
         np.array(free_energy),
         transition_history,
         trans_num,
+        C_per if return_per_trace_cov else None,
+        N_per if return_per_trace_cov else None,
     )
 
 
@@ -1980,7 +1992,7 @@ def main_multi_multistart(strip_zeros=False):
 
 def main_multi_hb(strip_zeros=False):
     exp_condition = glob(
-        "/home/jzhou59/data_mjohn218/jzhou59/fret_data/expData_3colorFRET/expCondition_461/*/*"
+        "/Users/jefferyzhou/Documents/johnson-lab/Jake_DNA_protein/GAFsmFRETdata/expData_3colorFRET/expCondition_461/group1/*"
     )
 
     trajectories = []
@@ -2039,6 +2051,9 @@ def main_multi_hb(strip_zeros=False):
         free_energy,
         transition_history,
         trans_num,
+        C_per,
+        N_per,
+        
     ) = expectation_maximization_multi_trace_hb(
         stateindex,
         ug0,
@@ -2047,6 +2062,7 @@ def main_multi_hb(strip_zeros=False):
         transition_mat,
         sigma2,
         trajectories,
+        return_per_trace_cov=True
     )
 
     np.savetxt(
@@ -2057,9 +2073,14 @@ def main_multi_hb(strip_zeros=False):
 
     # all per-iteration transition matrices, shape (n_iters, Nstate, Nstate)
     transition_history = np.array(transition_history)
-    np.save(f"transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.npy", transition_history)
+    np.save(
+        f"transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.npy",
+        transition_history,
+    )
 
-    with open(f"transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.txt", "w") as f:
+    with open(
+        f"transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.txt", "w"
+    ) as f:
         for it, mat in enumerate(transition_history):
             f.write(f"# iteration {it + 1}\n")
             np.savetxt(f, mat, fmt="%0.4f")
@@ -2087,6 +2108,8 @@ def main_multi_hb(strip_zeros=False):
                 "decodes": decodes,
                 "population_mean": m,
                 "population_covariance": S,
+                "C_per": C_per,
+                "N_per": N_per,
             },
             f,
         )
@@ -2105,7 +2128,9 @@ def main_multi_hb(strip_zeros=False):
             pdf.savefig(fig, bbox_inches="tight")
             plt.close(fig)
 
-    print(f"Saved {len(trajectories)} trace pages to viterbi_trace_multi_hb_strip_zeros_{strip_zeros}.pdf")
+    print(
+        f"Saved {len(trajectories)} trace pages to viterbi_trace_multi_hb_strip_zeros_{strip_zeros}.pdf"
+    )
 
 
 # TODO -- normalize data, update covars and means

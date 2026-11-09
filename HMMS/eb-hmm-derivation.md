@@ -51,6 +51,18 @@ y_t^{(n)} \mid z_t^{(n)}{=}i,\ \theta^{(n)} &\sim \mathcal N\big(M_i\theta^{(n)}
 \end{aligned}
 $$
 
+"Shared" means shared **across traces** but **state-specific**: $\Sigma_i$ carries
+no $(n)$, so every trace uses the same per-state covariance (one `sigma` of shape
+`(d, d, Nstate)` in the code), while the mean $M_i\theta^{(n)}$ is per-trace.
+
+Frames are **conditionally independent** given the path and the levels,
+
+$$
+p\big(y^{(n)} \mid z^{(n)}, \theta^{(n)}\big) = \prod_{t=1}^{T_n} \mathcal N\big(y_t^{(n)} \mid M_{z_t}\theta^{(n)},\ \Sigma_{z_t}\big),
+$$
+
+which is what licenses the product over $t$ in §2.
+
 **Parameters** $\Phi = (m,\, S,\, \pi,\, A,\, \{\Sigma_i\})$.
 **Latent variables** $\{z^{(n)},\, \theta^{(n)}\}_{n=1}^N$.
 
