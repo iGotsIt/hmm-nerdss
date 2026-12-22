@@ -13,6 +13,15 @@ from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.patches import Patch
 from scipy.stats import multivariate_normal
 from sklearn.mixture import GaussianMixture
+from utils import sorted_glob
+from skimage.filters import (
+    threshold_isodata,
+    threshold_li,
+    threshold_mean,
+    threshold_otsu,
+    threshold_triangle,
+    threshold_yen,
+)
 
 # channels are stored in (green, blue, red) order, matching build_trajectory()
 CHANNEL_COLORS = [(0.47, 0.67, 0.19), (0.07, 0.62, 1.0), (0.64, 0.08, 0.18)]
@@ -29,7 +38,7 @@ STATE_COLORS = [
 
 
 def strip_leading_trailing_zero_states(
-    trace: np.ndarray, threshold: float = 120.0
+    trace: np.ndarray, threshold_method: str = "isodata"
 ) -> np.ndarray:
     """
     0 -> 0 transitions do not reflect real kinetics. We don't really know what the
@@ -65,11 +74,16 @@ def strip_leading_trailing_zero_states(
         The input trace with leading and trailing 0 states removed, based on the donor channel. Same
         shape as the input trace, but with fewer time points.
 
+    This is a "naive" solution that does not fit to an HMM first, instead using either human judgement on
+    a threshold we see as not being active or relying on class separation algorithms like Otsu's algorithm
+    or the isodata algorithm.
+
     """
 
     ## the trace is a 3 x T array
     donor_channel = trace[0, :]  # green channel
 
+    threshold = get_threshold(donor_channel, method=threshold_method)
     # find the first index where the donor channel is above the threshold
     first_index = np.argmax(donor_channel > threshold)
 
@@ -81,6 +95,24 @@ def strip_leading_trailing_zero_states(
         last_index = np.flatnonzero(donor_channel > threshold)[-1]
 
     return trace[:, first_index : last_index + 2]
+
+
+def get_threshold(donor_channel, method):
+    # Extract the donor channel from the trajectory
+    if method == "isodata":
+        return threshold_isodata(donor_channel)
+    elif method == "li":
+        return threshold_li(donor_channel)
+    elif method == "mean":
+        return threshold_mean(donor_channel)
+    elif method == "otsu":
+        return threshold_otsu(donor_channel)
+    elif method == "triangle":
+        return threshold_triangle(donor_channel)
+    elif method == "yen":
+        return threshold_yen(donor_channel)
+    else:
+        raise ValueError(f"Unknown threshold method: {method}")
 
 
 def build_multistart(rng: np.random.Generator, states=6):
@@ -888,6 +920,7 @@ def expectation_maximization_multi_trace_hb(
     criterion: float = 1e-3,
     apply_v_corrections: bool = True,
     return_per_trace_cov: bool = False,
+    return_per_trace_counts: bool = False,
 ):
     """Variational-EM hierarchical (empirical-Bayes) multi-trace HMM.
 
@@ -977,6 +1010,9 @@ def expectation_maximization_multi_trace_hb(
     # final values come from the last E-step (for the shared-vs-per-trace check)
     C_per = np.zeros((N, 3, 3, Nstate))
     N_per = np.zeros((N, Nstate))
+
+    xi_per = []  # per trace xi for analysis purposes
+    gamma_per = []  # per trace gamma for analysis purposes
 
     print("Fitting hierarchical HMM with variational EM...")
 
@@ -1092,6 +1128,13 @@ def expectation_maximization_multi_trace_hb(
                     )
                 xi[:, :, t] /= max(xi[:, :, t].sum(), eps)
 
+            if len(xi_per) == N and len(gamma_per) == N:
+                xi_per[n] = xi
+                gamma_per[n] = gamma
+            else:
+                xi_per.append(xi)
+                gamma_per.append(gamma)
+
             # ---- pooled stats (transition + covariance are shared) ----
             PI_acc += gamma[:, 0]
             trans_num += np.sum(xi, axis=2)
@@ -1195,8 +1238,11 @@ def expectation_maximization_multi_trace_hb(
         np.array(free_energy),
         transition_history,
         trans_num,
+        trans_den,
         C_per if return_per_trace_cov else None,
         N_per if return_per_trace_cov else None,
+        xi_per if return_per_trace_counts else None,
+        gamma_per if return_per_trace_counts else None,
     )
 
 
@@ -1722,7 +1768,7 @@ def main_old(strip_zeros=False):
 
 
 def main_multi(strip_zeros=False):
-    exp_condition = glob(
+    exp_condition = sorted_glob(
         "/home/jhu/jzhou59/scratch_mjohn218/jeffery/fret_data/expData_3colorFRET/expCondition_461/group1/*"
     )
 
@@ -1843,7 +1889,7 @@ def main_multi(strip_zeros=False):
 
 
 def main_multi_multistart(strip_zeros=False):
-    exp_condition = glob(
+    exp_condition = sorted_glob(
         "/home/jhu/jzhou59/scratch_mjohn218/jeffery/fret_data/expData_3colorFRET/expCondition_461/group1/*"
     )
 
@@ -1991,8 +2037,8 @@ def main_multi_multistart(strip_zeros=False):
 
 
 def main_multi_hb(strip_zeros=False):
-    exp_condition = glob(
-        "/Users/jefferyzhou/Documents/johnson-lab/Jake_DNA_protein/GAFsmFRETdata/expData_3colorFRET/expCondition_461/group1/*"
+    exp_condition = sorted_glob(
+        "/home/jhu/jzhou59/scratch_mjohn218/jeffery/fret_data/expData_3colorFRET/expCondition_461/group2/*"
     )
 
     trajectories = []
@@ -2051,9 +2097,11 @@ def main_multi_hb(strip_zeros=False):
         free_energy,
         transition_history,
         trans_num,
+        trans_den,
         C_per,
         N_per,
-        
+        xi_per,
+        gamma_per,
     ) = expectation_maximization_multi_trace_hb(
         stateindex,
         ug0,
@@ -2062,11 +2110,12 @@ def main_multi_hb(strip_zeros=False):
         transition_mat,
         sigma2,
         trajectories,
-        return_per_trace_cov=True
+        return_per_trace_cov=True,
+        return_per_trace_counts=True,
     )
 
     np.savetxt(
-        f"transition_matrix_results_multi_hb_strip_zeros_{strip_zeros}.txt",
+        f"group2_transition_matrix_results_multi_hb_strip_zeros_{strip_zeros}.txt",
         transition_mat,
         fmt="%0.4f",
     )
@@ -2074,12 +2123,12 @@ def main_multi_hb(strip_zeros=False):
     # all per-iteration transition matrices, shape (n_iters, Nstate, Nstate)
     transition_history = np.array(transition_history)
     np.save(
-        f"transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.npy",
+        f"group2_transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.npy",
         transition_history,
     )
 
     with open(
-        f"transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.txt", "w"
+        f"group2_transition_matrix_history_multi_hb_strip_zeros_{strip_zeros}.txt", "w"
     ) as f:
         for it, mat in enumerate(transition_history):
             f.write(f"# iteration {it + 1}\n")
@@ -2092,7 +2141,7 @@ def main_multi_hb(strip_zeros=False):
         trajectories, stateindex, thetas, sigma, transition_mat, pi
     )
 
-    with open(f"hb_hmm_fit_results_strip_zeros_{strip_zeros}.pkl", "wb") as f:
+    with open(f"group2_hb_hmm_fit_results_strip_zeros_{strip_zeros}.pkl", "wb") as f:
         ## dump state assigments here as well
         pickle.dump(
             {
@@ -2104,17 +2153,20 @@ def main_multi_hb(strip_zeros=False):
                 "pi": pi,
                 "free_energy": free_energy,
                 "trans_num": trans_num,
+                "trans_den": trans_den,
                 "transition_history": transition_history,
                 "decodes": decodes,
                 "population_mean": m,
                 "population_covariance": S,
                 "C_per": C_per,
                 "N_per": N_per,
+                "xi_per": xi_per,
+                "gamma_per": gamma_per,
             },
             f,
         )
 
-    with PdfPages(f"viterbi_trace_multi_hb_strip_zeros_{strip_zeros}.pdf") as pdf:
+    with PdfPages(f"group2_viterbi_trace_multi_hb_strip_zeros_{strip_zeros}.pdf") as pdf:
         for n, trajectory in enumerate(trajectories):
             state_sequence, prob_max, prob_sequence = decodes[n]
             print(f"Trace {n} Viterbi state sequence: {state_sequence}")
@@ -2129,13 +2181,12 @@ def main_multi_hb(strip_zeros=False):
             plt.close(fig)
 
     print(
-        f"Saved {len(trajectories)} trace pages to viterbi_trace_multi_hb_strip_zeros_{strip_zeros}.pdf"
+        f"Saved {len(trajectories)} trace pages to group2_viterbi_trace_multi_hb_strip_zeros_{strip_zeros}.pdf"
     )
 
 
-# TODO -- normalize data, update covars and means
 def main_multi_normalized(strip_zeros=False):
-    exp_condition = glob(
+    exp_condition = sorted_glob(
         "/home/jhu/jzhou59/scratch_mjohn218/jeffery/fret_data/expData_3colorFRET/expCondition_461/group1/*"
     )
 
@@ -2247,7 +2298,7 @@ def main_multi_hb_normalized_multistart(
     """Per-trace normalization -> hierarchical (empirical-Bayes) HMM, with
     random restarts over the initial transition matrix. The restart with the
     highest final free energy is kept."""
-    exp_condition = glob(
+    exp_condition = sorted_glob(
         "/home/jhu/jzhou59/scratch_mjohn218/jeffery/fret_data/expData_3colorFRET/expCondition_461/group1/*"
     )
 
@@ -2406,7 +2457,7 @@ def main_multi_hb_multistart(
     """Per-trace normalization -> hierarchical (empirical-Bayes) HMM, with
     random restarts over the initial transition matrix. The restart with the
     highest final free energy is kept."""
-    exp_condition = glob(
+    exp_condition = sorted_glob(
         "/home/jzhou59/data_mjohn218/jzhou59/fret_data/expData_3colorFRET/expCondition_461/group1/*"
     )
 
